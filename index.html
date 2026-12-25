@@ -19,16 +19,30 @@
   }
   [hidden] { display: none !important; }
 
-  #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  #hud { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 5px 14px; }
+  .player { padding: 4px 10px; border: 3px solid transparent; border-radius: 4px; white-space: nowrap; }
+  .player::before { content: ''; display: inline-block; width: 14px; height: 14px; margin-right: 8px; background: var(--color); }
+  .player.current { border-color: var(--color); background: #0f1420; }
+  .player.dead { opacity: .4; text-decoration: line-through; }
+  #wind { white-space: nowrap; }
+
+  #stage { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
   #game { display: block; image-rendering: pixelated; }
 
+  #roundOver {
+    position: absolute; display: grid; gap: 18px; justify-items: center; padding: 24px 32px;
+    background: #1d2433; border: 4px solid #ffd75e; border-radius: 6px; font-size: 26px; text-align: center;
+  }
+  #nextRound { padding: 0 24px; min-height: 56px; background: #3f8f46; border-color: #245a2a; }
+
   #controls {
-    display: grid; grid-template-columns: 1fr auto; gap: 8px 20px; align-items: stretch;
+    display: grid; grid-template-columns: 1fr auto auto; gap: 8px 14px; align-items: stretch;
     width: 100%; max-width: 1100px; margin: 0 auto; padding: 10px 14px;
   }
   .row { display: grid; grid-template-columns: 62px 52px 1fr 52px 58px; gap: 8px; align-items: center; }
   .row output { text-align: right; font-size: 20px; }
-  #fire { grid-column: 2; grid-row: 1 / span 2; min-width: 150px; font-size: 26px; background: #c8452f; border-color: #7d2417; }
+  #assist { grid-column: 2; grid-row: 1 / span 2; min-width: 84px; font-size: 16px; line-height: 1.5; }
+  #fire { grid-column: 3; grid-row: 1 / span 2; min-width: 150px; font-size: 26px; background: #c8452f; border-color: #7d2417; }
   button {
     min-width: 48px; min-height: 48px; padding: 0; color: #fff; font: inherit; font-size: 24px;
     background: #4a5a78; border: 0 solid #2b3650; border-bottom-width: 5px; border-radius: 4px;
@@ -65,7 +79,14 @@
 </style>
 </head>
 <body>
-  <div id="stage"><canvas id="game" width="512" height="288" role="img" aria-label="Pelialue"></canvas></div>
+  <div id="hud"></div>
+  <div id="stage">
+    <canvas id="game" width="512" height="288" role="img" aria-label="Pelialue"></canvas>
+    <div id="roundOver" role="status" hidden>
+      <div id="roundResult"></div>
+      <button id="nextRound" type="button">Uusi kierros</button>
+    </div>
+  </div>
 
   <div id="controls">
     <div class="row">
@@ -82,6 +103,7 @@
       <button id="powerUp" type="button" aria-label="Lisää voimaa">+</button>
       <output id="powerValue" for="power"></output>
     </div>
+    <button id="assist" type="button">Apu<br><span id="assistValue"></span></button>
     <button id="fire" type="button">AMMU!</button>
   </div>
 
@@ -99,7 +121,7 @@
 const DT = 1 / 120;            // s
 const GRAVITY = 200;           // px/s^2
 const MAX_SPEED = 360;         // px/s at full power
-const MAX_WIND = 40;           // px/s^2; the game itself uses wind 0 until phase 2
+const MAX_WIND = 40;           // px/s^2, drawn anew for every turn
 const OUT_OF_BOUNDS = 64;      // px past a side edge before a shot counts as a miss
 
 // World
@@ -119,19 +141,31 @@ const DIRT_DEPTH = 4;
 const BEDROCK_DEPTH = 2;
 
 // Tank (tunable)
-const TANK_COUNT = 1;          // phase 2: 2
-const TANK_SLOTS = 2;          // evenly spaced positions; tanks fill them from the left
+const TANK_COUNT = 2;          // evenly spaced across the field
 const TANK_JITTER = 2;         // blocks
 const TANK_COLS = 2;           // blocks
 const TANK_W = TANK_COLS * BLOCK, TANK_H = 8;
 const BARREL_LENGTH = 10;      // must exceed TANK_W / 2 so the muzzle is outside the body
-const DEFAULT_ANGLE = 45, DEFAULT_POWER = 70;
+const DEFAULT_ANGLE = 45, DEFAULT_POWER = 70;   // tanks on the right half mirror the angle
+const MAX_HP = 100;
+const SAFE_FALL = 1;           // blocks
+const FALL_DAMAGE = 3;         // per block after the safe ones
+
+// Aim assist: how many seconds of the flight are shown (tunable)
+const ASSISTS = {
+  off:   { name: 'pois',  time: 0 },
+  short: { name: 'lyhyt', time: 0.5 },
+  long:  { name: 'pitkä', time: 1.3 }
+};
+const DEFAULT_ASSIST = 'short';
+const ASSIST_DOT_STEPS = 8;    // time steps between dots
 
 // Controls (tunable)
 const FINE_STEP = 1, COARSE_STEP = 5;
 const HOLD_DELAY_MS = 400, HOLD_INTERVAL_MS = 60;
 
 const EXPLOSION_TIME = 0.4;    // s
+const FALL_STEP_TIME = 0.04;   // s per block
 
 // radius is in blocks
 const WEAPONS = {
@@ -144,6 +178,7 @@ const PALETTE = {
   sky: ['#5fa8dc', '#74b6e3', '#8bc5e9', '#a5d4ee', '#c0e2f2'],
   wood: '#a8743f', woodDark: '#754b26', metal: '#8d97a5', metalLight: '#c3ccd6', dark: '#262b36',
   shot: '#3a3f4a', shotLight: '#aab2bf', arrow: '#c8452f',
+  assist: '#ffffff',
   explosion: ['#fff6cf', '#ffd75e', '#f08a34', '#a9482c']
 };
 
@@ -182,7 +217,7 @@ const TANK_ART = [
 // 2. GAME LOGIC (no canvas, no DOM)
 // ============================================================
 
-const PHASE = { AIM: 'aim', FLIGHT: 'flight', EXPLOSION: 'explosion' };
+const PHASE = { AIM: 'aim', FLIGHT: 'flight', EXPLOSION: 'explosion', FALLING: 'falling', ROUND_OVER: 'roundOver' };
 
 function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
 
@@ -225,8 +260,8 @@ function createSurface(rng) {
 
 function chooseTankColumns(rng) {
   const columns = [];
-  for (let i = 0; i < TANK_SLOTS; i++) {
-    const center = COLS * (i + 0.5) / TANK_SLOTS;
+  for (let i = 0; i < TANK_COUNT; i++) {
+    const center = COLS * (i + 0.5) / TANK_COUNT;
     const jitter = Math.floor(rng() * (2 * TANK_JITTER + 1)) - TANK_JITTER;
     columns.push(Math.round(center - TANK_COLS / 2) + jitter);
   }
@@ -282,11 +317,16 @@ function createTank(index, col, surfaceRow) {
     index,
     x: col * BLOCK,                       // left edge
     y: surfaceRow * BLOCK - TANK_H,       // top edge
-    angle: DEFAULT_ANGLE,
+    hp: MAX_HP,
+    fallen: 0,                            // blocks fallen since last standing on the ground
+    angle: col < COLS / 2 ? DEFAULT_ANGLE : 180 - DEFAULT_ANGLE,
     power: DEFAULT_POWER,
+    assist: DEFAULT_ASSIST,
     weapon: 'stone'
   };
 }
+
+function isAlive(tank) { return tank.hp > 0; }
 
 function barrelPivot(tank) { return { x: tank.x + TANK_W / 2, y: tank.y }; }
 
@@ -298,6 +338,54 @@ function muzzlePosition(tank, angleDeg) {
 
 function isInsideTank(tank, x, y) {
   return x >= tank.x && x < tank.x + TANK_W && y >= tank.y && y < tank.y + TANK_H;
+}
+
+// Distance from a point to the nearest edge of the tank, 0 inside it.
+function distanceToTank(tank, x, y) {
+  const dx = Math.max(tank.x - x, 0, x - (tank.x + TANK_W));
+  const dy = Math.max(tank.y - y, 0, y - (tank.y + TANK_H));
+  return Math.hypot(dx, dy);
+}
+
+// Full damage on a direct hit, fading evenly to zero at the edge of the explosion.
+function blastDamage(tank, x, y, weapon) {
+  const share = 1 - distanceToTank(tank, x, y) / (weapon.radius * BLOCK);
+  return Math.round(weapon.damage * Math.max(0, share));
+}
+
+function fallDamage(blocks) { return Math.max(0, blocks - SAFE_FALL) * FALL_DAMAGE; }
+
+function damageTank(tank, amount) { tank.hp = Math.max(0, tank.hp - amount); }
+
+// --- Falling ---
+
+// Moves every unsupported block and tank down by one block. Blocks fall straight down and
+// rest on tanks. Rows go from the bottom up, so a whole stack moves together.
+function fallStep(world, tanks) {
+  const living = tanks.filter(isAlive);
+  const tankAt = (col, row) => living.some(t =>
+    t.y === row * BLOCK && col * BLOCK >= t.x && col * BLOCK < t.x + TANK_W);
+  let moved = false;
+  for (let row = ROWS - 2; row >= 0; row--) {
+    for (const tank of living) {
+      if (tank.y !== row * BLOCK) continue;
+      const col = tank.x / BLOCK;
+      let supported = false;
+      for (let i = 0; i < TANK_COLS; i++) supported = supported || blockAt(world, col + i, row + 1) !== AIR;
+      if (supported) continue;
+      tank.y += BLOCK;
+      tank.fallen++;
+      moved = true;
+    }
+    for (let col = 0; col < COLS; col++) {
+      const i = row * COLS + col;
+      if (world[i] === AIR || world[i + COLS] !== AIR || tankAt(col, row + 1)) continue;
+      world[i + COLS] = world[i];
+      world[i] = AIR;
+      moved = true;
+    }
+  }
+  return moved;
 }
 
 // --- Projectile ---
@@ -319,43 +407,102 @@ function step(p, wind) {
 // Returns 'hit', 'miss' or null while the projectile is still flying.
 function checkProjectile(world, tanks, p) {
   if (isSolidAt(world, p.x, p.y)) return 'hit';
-  if (tanks.some(tank => isInsideTank(tank, p.x, p.y))) return 'hit';
+  if (tanks.some(tank => isAlive(tank) && isInsideTank(tank, p.x, p.y))) return 'hit';
   if (p.x < -OUT_OF_BOUNDS || p.x > WIDTH + OUT_OF_BOUNDS) return 'miss';
   if (p.y > HEIGHT) return 'miss';        // fell below the field just outside a side edge
   return null;
 }
 
+// A buried barrel first clears the block at its muzzle. Returns true if a block was removed.
+function clearMuzzle(world, muzzle) {
+  const col = Math.floor(muzzle.x / BLOCK), row = Math.floor(muzzle.y / BLOCK);
+  const type = blockAt(world, col, row);
+  if (type === AIR || type === BEDROCK) return false;
+  world[row * COLS + col] = AIR;
+  return true;
+}
+
+// The world as the projectile will meet it; the original is never changed.
+function worldForShot(world, muzzle) {
+  if (!isSolidAt(world, muzzle.x, muzzle.y)) return world;
+  const copy = world.slice();
+  clearMuzzle(copy, muzzle);
+  return copy;
+}
+
 // Flies a whole shot without changing anything. Used by tests and later by the AI.
 function simulateShot(world, tanks, tank, angleDeg, power, wind) {
   const p = launch(tank, angleDeg, power);
-  let result = checkProjectile(world, tanks, p);
+  const shotWorld = worldForShot(world, p);
+  let result = checkProjectile(shotWorld, tanks, p);
   while (!result) {
     step(p, wind);
-    result = checkProjectile(world, tanks, p);
+    result = checkProjectile(shotWorld, tanks, p);
   }
   return { result, x: p.x, y: p.y };
+}
+
+// Points along the beginning of the current player's shot, wind included.
+function aimPath(game) {
+  const tank = currentTank(game);
+  const steps = Math.round(ASSISTS[tank.assist].time / DT);
+  const points = [];
+  if (game.phase !== PHASE.AIM || steps === 0) return points;
+  const p = launch(tank, tank.angle, tank.power);
+  const shotWorld = worldForShot(game.world, p);
+  for (let i = 1; i <= steps; i++) {
+    step(p, game.wind);
+    if (checkProjectile(shotWorld, game.tanks, p)) break;
+    if (i % ASSIST_DOT_STEPS === 0) points.push({ x: p.x, y: p.y });
+  }
+  return points;
 }
 
 // --- Game state ---
 
 function createGame(seed) {
-  const rng = createRng(seed);
-  const surface = createSurface(rng);
-  const columns = chooseTankColumns(rng);
-  columns.forEach(col => flattenSurface(surface, col));
-  return {
+  const game = {
     seed,
-    rng,
-    world: fillWorld(surface),
+    rng: createRng(seed),
+    round: 0,
+    world: null,
     worldVersion: 0,                      // grows on every terrain change
-    tanks: columns.slice(0, TANK_COUNT).map((col, i) => createTank(i, col, surface[col])),
+    tanks: [],
     current: 0,
     wind: 0,
-    phase: PHASE.AIM,
+    phase: PHASE.ROUND_OVER,
+    winner: null,                         // tank index, or null for a draw
     projectile: null,
     explosion: null,
+    fallTimer: 0,
     events: []                            // sound names, drained by the game loop
   };
+  startRound(game);
+  return game;
+}
+
+// New terrain and full hit points; each player's aim and assist carry over.
+function startRound(game) {
+  if (game.phase !== PHASE.ROUND_OVER) return;
+  const surface = createSurface(game.rng);
+  const columns = chooseTankColumns(game.rng);
+  columns.forEach(col => flattenSurface(surface, col));
+  game.world = fillWorld(surface);
+  game.worldVersion++;
+  game.tanks = columns.map((col, i) => {
+    const tank = createTank(i, col, surface[col]);
+    const old = game.tanks[i];
+    return old ? { ...tank, angle: old.angle, power: old.power, assist: old.assist } : tank;
+  });
+  game.current = game.round % game.tanks.length;   // the starting player changes every round
+  game.round++;
+  game.winner = null;
+  startTurn(game);
+}
+
+function startTurn(game) {
+  game.wind = Math.round((game.rng() * 2 - 1) * MAX_WIND);
+  game.phase = PHASE.AIM;
 }
 
 function currentTank(game) { return game.tanks[game.current]; }
@@ -368,13 +515,20 @@ function setPower(game, power) {
   if (game.phase === PHASE.AIM) currentTank(game).power = clamp(Math.round(power), 0, 100);
 }
 
+function cycleAssist(game) {
+  if (game.phase !== PHASE.AIM) return;
+  const tank = currentTank(game), keys = Object.keys(ASSISTS);
+  tank.assist = keys[(keys.indexOf(tank.assist) + 1) % keys.length];
+}
+
 function fire(game) {
   if (game.phase !== PHASE.AIM) return false;
   const tank = currentTank(game);
   game.projectile = launch(tank, tank.angle, tank.power);
+  if (clearMuzzle(game.world, game.projectile)) game.worldVersion++;
   game.phase = PHASE.FLIGHT;
   game.events.push('shot');
-  resolveProjectile(game);                // the muzzle may already be inside terrain
+  resolveProjectile(game);
   return true;
 }
 
@@ -384,19 +538,55 @@ function resolveProjectile(game) {
   if (!result) return;
   game.projectile = null;
   if (result === 'miss') {
-    endTurn(game);
+    startFalling(game);
     return;
   }
-  const { radius } = WEAPONS[currentTank(game).weapon];
-  if (explodeTerrain(game.world, p.x, p.y, radius) > 0) game.worldVersion++;
-  game.explosion = { x: p.x, y: p.y, radius: radius * BLOCK, time: 0 };
+  const weapon = WEAPONS[currentTank(game).weapon];
+  if (explodeTerrain(game.world, p.x, p.y, weapon.radius) > 0) game.worldVersion++;
+  for (const tank of game.tanks) {
+    const amount = isAlive(tank) ? blastDamage(tank, p.x, p.y, weapon) : 0;
+    if (amount === 0) continue;
+    damageTank(tank, amount);
+    game.events.push('damage');
+  }
+  game.explosion = { x: p.x, y: p.y, radius: weapon.radius * BLOCK, time: 0 };
   game.phase = PHASE.EXPLOSION;
   game.events.push('explosion');
 }
 
-// Phase 2 adds falling, checks, the next player and new wind here.
+function startFalling(game) {
+  game.phase = PHASE.FALLING;
+  game.fallTimer = FALL_STEP_TIME;        // the first step happens at once
+}
+
+function updateFalling(game) {
+  game.fallTimer += DT;
+  if (game.fallTimer < FALL_STEP_TIME) return;
+  game.fallTimer = 0;
+  if (fallStep(game.world, game.tanks)) {
+    game.worldVersion++;
+    return;
+  }
+  let destroyed = false;
+  for (const tank of game.tanks.filter(isAlive)) {
+    damageTank(tank, fallDamage(tank.fallen));
+    tank.fallen = 0;
+    destroyed = destroyed || !isAlive(tank);
+  }
+  // Blocks resting on a tank that just broke must still come down.
+  if (!destroyed) endTurn(game);
+}
+
 function endTurn(game) {
-  game.phase = PHASE.AIM;
+  const living = game.tanks.filter(isAlive);
+  if (living.length <= 1) {
+    game.winner = living.length === 1 ? living[0].index : null;
+    game.phase = PHASE.ROUND_OVER;
+    if (living.length === 1) game.events.push('win');
+    return;
+  }
+  do game.current = (game.current + 1) % game.tanks.length; while (!isAlive(currentTank(game)));
+  startTurn(game);
 }
 
 // Advances the game by one fixed time step.
@@ -408,8 +598,10 @@ function updateGame(game) {
     game.explosion.time += DT;
     if (game.explosion.time >= EXPLOSION_TIME) {
       game.explosion = null;
-      endTurn(game);
+      startFalling(game);
     }
+  } else if (game.phase === PHASE.FALLING) {
+    updateFalling(game);
   }
 }
 
@@ -430,20 +622,29 @@ function createRenderer(canvas) {
   const terrainCtx = terrain.getContext('2d');
   let drawnWorld = null, drawnVersion = -1;
 
+  // Each block type is drawn once, plain and mirrored, and then stamped.
+  const tiles = {};
+  for (const [type, art] of Object.entries(BLOCK_ART)) {
+    tiles[type] = [false, true].map(mirrored => {
+      const tile = document.createElement('canvas');
+      tile.width = tile.height = BLOCK;
+      const tileCtx = tile.getContext('2d');
+      for (let y = 0; y < BLOCK; y++) {
+        for (let x = 0; x < BLOCK; x++) {
+          tileCtx.fillStyle = art.colors[art.pixels[y][mirrored ? BLOCK - 1 - x : x]];
+          tileCtx.fillRect(x, y, 1, 1);
+        }
+      }
+      return tile;
+    });
+  }
+
   function drawTerrain(world) {
     terrainCtx.clearRect(0, 0, WIDTH, HEIGHT);
     for (let row = 0; row < ROWS; row++) {
       for (let col = 0; col < COLS; col++) {
-        const art = BLOCK_ART[blockAt(world, col, row)];
-        if (!art) continue;
-        const mirrored = (col * 7 + row * 13) % 3 === 0;
-        for (let y = 0; y < BLOCK; y++) {
-          for (let x = 0; x < BLOCK; x++) {
-            const index = art.pixels[y][mirrored ? BLOCK - 1 - x : x];
-            terrainCtx.fillStyle = art.colors[index] || art.colors[0];
-            terrainCtx.fillRect(col * BLOCK + x, row * BLOCK + y, 1, 1);
-          }
-        }
+        const tile = tiles[blockAt(world, col, row)];
+        if (tile) terrainCtx.drawImage(tile[(col * 7 + row * 13) % 3 === 0 ? 1 : 0], col * BLOCK, row * BLOCK);
       }
     }
   }
@@ -473,6 +674,18 @@ function createRenderer(canvas) {
         ctx.fillRect(tank.x + x, tank.y + y, 1, 1);
       }
     });
+  }
+
+  function drawAim(game) {
+    const tank = currentTank(game);
+    ctx.fillStyle = PALETTE.assist;
+    for (const point of aimPath(game)) ctx.fillRect(Math.round(point.x) - 1, Math.round(point.y) - 1, 2, 2);
+    // Marker above the tank whose turn it is
+    const x = tank.x + TANK_W / 2, y = tank.y - 24;
+    ctx.fillStyle = PALETTE.dark;
+    for (let i = 0; i < 6; i++) ctx.fillRect(x - 6 + i, y + i - 1, 12 - 2 * i, 2);
+    ctx.fillStyle = PLAYER_COLORS[tank.index];
+    for (let i = 0; i < 4; i++) ctx.fillRect(x - 4 + i, y + i, 8 - 2 * i, 1);
   }
 
   function drawProjectile(p) {
@@ -513,7 +726,8 @@ function createRenderer(canvas) {
     }
     drawSky();
     ctx.drawImage(terrain, 0, 0);
-    game.tanks.forEach(drawTank);
+    game.tanks.filter(isAlive).forEach(drawTank);
+    if (game.phase === PHASE.AIM) drawAim(game);
     if (game.projectile) drawProjectile(game.projectile);
     if (game.explosion) drawExplosion(game.explosion);
   };
@@ -535,10 +749,47 @@ function setupScaling(canvas, stage) {
   resize();
 }
 
+const playerName = index => 'Pelaaja ' + (index + 1);
+
+function setupHud(game) {
+  const hud = byId('hud'), panel = byId('roundOver');
+  const wind = document.createElement('div');
+  wind.id = 'wind';
+  const labels = game.tanks.map((tank, i) => {
+    const label = document.createElement('div');
+    label.style.setProperty('--color', PLAYER_COLORS[i]);
+    return label;
+  });
+  hud.append(labels[0], wind, ...labels.slice(1));
+  byId('nextRound').addEventListener('click', () => startRound(game));
+  let shown = '';
+
+  return function refresh() {
+    const key = [game.round, game.phase, game.current, game.wind, ...game.tanks.map(t => t.hp)].join();
+    if (key === shown) return;
+    shown = key;
+    const over = game.phase === PHASE.ROUND_OVER;
+    game.tanks.forEach((tank, i) => {
+      labels[i].textContent = `${playerName(i)} \u2665\uFE0E ${tank.hp}`;
+      labels[i].className = 'player' + (isAlive(tank) ? '' : ' dead') + (i === game.current && !over ? ' current' : '');
+    });
+    const arrow = game.wind > 0 ? '→ ' : game.wind < 0 ? '← ' : '';
+    wind.textContent = 'Tuuli ' + arrow + Math.abs(game.wind);
+    if (panel.hidden === over) {
+      panel.hidden = !over;
+      if (over) {
+        byId('roundResult').textContent =
+          game.winner === null ? 'Tasapeli!' : playerName(game.winner) + ' voitti kierroksen!';
+        byId('nextRound').focus();
+      }
+    }
+  };
+}
+
 // The angle slider is mirrored (180 on the left) so that it moves the same way as the barrel.
 function setupControls(game) {
-  const angle = byId('angle'), power = byId('power'), fireButton = byId('fire');
-  const lockable = [angle, power, fireButton, ...document.querySelectorAll('.row button')];
+  const angle = byId('angle'), power = byId('power'), fireButton = byId('fire'), assist = byId('assist');
+  const lockable = [angle, power, fireButton, assist, ...document.querySelectorAll('.row button')];
   let shown = '';
 
   const turn = amount => setAngle(game, currentTank(game).angle + amount);
@@ -546,7 +797,7 @@ function setupControls(game) {
 
   function refresh() {
     const tank = currentTank(game);
-    const key = [tank.angle, tank.power, game.phase].join();
+    const key = [tank.index, tank.angle, tank.power, tank.assist, game.phase].join();
     if (key === shown) return;
     shown = key;
     angle.value = 180 - tank.angle;
@@ -554,6 +805,7 @@ function setupControls(game) {
     power.value = tank.power;
     byId('angleValue').textContent = tank.angle + '°';
     byId('powerValue').textContent = tank.power;
+    byId('assistValue').textContent = ASSISTS[tank.assist].name;
     for (const element of lockable) element.disabled = game.phase !== PHASE.AIM;
   }
 
@@ -585,6 +837,7 @@ function setupControls(game) {
   holdButton('powerDown', () => adjustPower(-FINE_STEP));
   holdButton('powerUp', () => adjustPower(FINE_STEP));
   fireButton.addEventListener('click', () => fire(game));
+  assist.addEventListener('click', () => cycleAssist(game));
 
   window.addEventListener('keydown', event => {
     if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -624,6 +877,7 @@ function startGame(seed) {
   const canvas = byId('game');
   const render = createRenderer(canvas);
   const refreshControls = setupControls(game);
+  const refreshHud = setupHud(game);
   setupScaling(canvas, byId('stage'));
 
   let previous = performance.now(), accumulator = 0;
@@ -636,6 +890,7 @@ function startGame(seed) {
     }
     game.events.splice(0).forEach(playSound);
     refreshControls();
+    refreshHud();
     render(game);
     requestAnimationFrame(frame);
   }
@@ -667,11 +922,12 @@ function runTests() {
     setPower(game, power);
     fire(game);
     let impact = null;
-    for (let i = 0; i < 120 * 60 && game.phase !== PHASE.AIM; i++) {
+    const done = () => game.phase === PHASE.AIM || game.phase === PHASE.ROUND_OVER;
+    for (let i = 0; i < 120 * 60 && !done(); i++) {
       updateGame(game);
       if (game.explosion && !impact) impact = { x: game.explosion.x, y: game.explosion.y };
     }
-    equal(game.phase, PHASE.AIM, 'vaihe laukauksen jälkeen');
+    ok(done(), 'laukaus ei päättynyt');
     return impact;
   };
 
@@ -734,9 +990,13 @@ function runTests() {
   test('Laukaus tekee kraatterin, mutta pohjakivi säilyy', () => {
     const game = createGame(3);
     const solid = COLS * ROWS - count(game.world, AIR), bedrock = count(game.world, BEDROCK);
-    for (let i = 0; i < 30; i++) playShot(game, 60, 60);
+    for (let i = 0; i < 30; i++) {
+      game.current = 0;
+      game.tanks.forEach(tank => { tank.hp = MAX_HP; });   // only the terrain matters here
+      playShot(game, 60, 60);
+    }
+    equal(game.phase, PHASE.AIM, 'vaihe');
     ok(COLS * ROWS - count(game.world, AIR) < solid, 'maasto ei muuttunut');
-    ok(game.worldVersion > 0, 'worldVersion ei kasvanut');
     equal(count(game.world, BEDROCK), bedrock, 'pohjakivet');
   });
 
@@ -772,9 +1032,9 @@ function runTests() {
     equal(checkProjectile(world, [], { x: -65, y: 100 }), 'miss', 'vasen');
     equal(checkProjectile(world, [], { x: WIDTH + 65, y: 100 }), 'miss', 'oikea');
     equal(checkProjectile(world, [], { x: -10, y: HEIGHT + 1 }), 'miss', 'pudonnut alas');
-    const game = createGame(1);
+    const game = createGame(1), version = game.worldVersion;
     equal(playShot(game, 45, 100), null, 'osuma');
-    equal(game.worldVersion, 0, 'worldVersion');
+    equal(game.worldVersion, version, 'worldVersion');
   });
 
   test('Tykki seisoo tasaisella ja piipun pää on vapaana (200 kenttää)', () => {
@@ -813,6 +1073,178 @@ function runTests() {
     equal(fire(game), false, 'toinen laukaus lennon aikana');
   });
 
+  const floating = (world, tanks) => {
+    for (let row = 0; row < ROWS - 1; row++) {
+      for (let col = 0; col < COLS; col++) {
+        const onTank = tanks.some(t => isAlive(t) && t.y === (row + 1) * BLOCK && col * BLOCK >= t.x && col * BLOCK < t.x + TANK_W);
+        if (blockAt(world, col, row) !== AIR && blockAt(world, col, row + 1) === AIR && !onTank) return `palikka ${col},${row}`;
+      }
+    }
+    const tank = tanks.find(t => isAlive(t) && !isSolidAt(world, t.x, t.y + TANK_H) && !isSolidAt(world, t.x + BLOCK, t.y + TANK_H));
+    return tank ? 'tykki ' + tank.index : '';
+  };
+  const settle = (world, tanks) => { while (fallStep(world, tanks)); };
+  // Flat ground whose surface is at the given row, one tank at column 10
+  const flat = (row = 20) => {
+    const world = new Uint8Array(COLS * ROWS);
+    world.fill(DIRT, row * COLS);
+    world.fill(BEDROCK, (ROWS - BEDROCK_DEPTH) * COLS);
+    return { world, tank: createTank(0, 10, row) };
+  };
+
+  test('Vahinko pienenee tasaisesti tykin lähimmästä reunasta', () => {
+    const tank = createTank(0, 10, 20), weapon = WEAPONS.stone, middle = tank.y + 4;
+    equal(blastDamage(tank, tank.x + 8, middle, weapon), 35, 'suora osuma');
+    equal(blastDamage(tank, tank.x + TANK_W + 8, middle, weapon), 18, 'puolessa välissä oikealla');
+    equal(blastDamage(tank, tank.x - 8, middle, weapon), 18, 'puolessa välissä vasemmalla');
+    equal(blastDamage(tank, tank.x + 8, tank.y - 12, weapon), 9, 'yläpuolella');
+    equal(blastDamage(tank, tank.x + TANK_W + 16, middle, weapon), 0, 'säteen rajalla');
+    equal(blastDamage(tank, tank.x - 100, middle, weapon), 0, 'kaukana');
+  });
+
+  test('Putoaminen: yksi palikka ilmaiseksi, sitten 3 pistettä palikalta', () => {
+    for (const [blocks, expected] of [[0, 0], [1, 0], [2, 3], [5, 12]]) equal(fallDamage(blocks), expected, blocks + ' palikkaa');
+    const game = createGame(4), tank = game.tanks[0], col = tank.x / BLOCK, top = tank.y / BLOCK + 1;
+    for (let row = top; row < top + 4; row++) for (let i = 0; i < 2; i++) game.world[row * COLS + col + i] = AIR;
+    playShot(game, 45, 100);
+    equal(tank.y / BLOCK + 1, top + 4, 'tykin alusta');
+    equal(tank.hp, MAX_HP - 9, 'kestopisteet');
+    equal(tank.fallen, 0, 'laskurin nollaus');
+  });
+
+  test('Tykki pysyy pystyssä, jos toinen puoli on kiinteällä palikalla', () => {
+    const { world, tank } = flat();
+    world[20 * COLS + 10] = AIR;
+    settle(world, [tank]);
+    equal(tank.y, 20 * BLOCK - TANK_H, 'tykin paikka');
+  });
+
+  test('Palikat putoavat suoraan alas eikä niitä katoa', () => {
+    const { world, tank } = flat();
+    world[5 * COLS + 30] = STONE;
+    world[3 * COLS + 30] = GRASS;
+    const before = count(world, AIR);
+    settle(world, [tank]);
+    equal(blockAt(world, 30, 19), STONE, 'alempi');
+    equal(blockAt(world, 30, 18), GRASS, 'ylempi');
+    equal(count(world, AIR), before, 'ilman määrä');
+  });
+
+  test('Tykki kannattelee palikoita, ja ne putoavat tykin tuhoutuessa', () => {
+    const { world, tank } = flat();
+    world[5 * COLS + 10] = DIRT;
+    settle(world, [tank]);
+    equal(blockAt(world, 10, 18), DIRT, 'tykin päällä');
+    equal(tank.hp, MAX_HP, 'kestopisteet');
+    tank.hp = 0;
+    settle(world, [tank]);
+    equal(blockAt(world, 10, 19), DIRT, 'tykin tilalla');
+  });
+
+  test('Vuorojen välissä ilmassa ei ole palikoita eikä tykkejä (40 kierrosta)', () => {
+    for (let seed = 0; seed < 40; seed++) {
+      const game = createGame(seed), rng = createRng(seed + 1000);
+      for (let i = 0; i < 25 && game.phase === PHASE.AIM; i++) {
+        playShot(game, rng() * 180, rng() * 80, game.wind);
+        equal(floating(game.world, game.tanks), '', `ilmassa, siemen ${seed}, laukaus ${i}`);
+      }
+    }
+  });
+
+  test('Hautautunut tykki ampuu, ja raivaus poistaa yhden palikan ilman vahinkoa', () => {
+    for (const angle of [0, 45, 90, 135, 180]) {
+      const game = createGame(6), tank = game.tanks[0], col = tank.x / BLOCK, row = tank.y / BLOCK;
+      for (let r = row - 4; r <= row; r++) {
+        for (let c = col - 4; c <= col + 5; c++) if (r < row || c < col || c > col + 1) game.world[r * COLS + c] = DIRT;
+      }
+      const air = count(game.world, AIR), before = game.world.join();
+      const expected = simulateShot(game.world, game.tanks, tank, angle, 70, 0);
+      equal(game.world.join(), before, 'simulointi muutti maastoa');
+      game.wind = 0;
+      setAngle(game, angle);
+      ok(fire(game), 'laukaus ei lähtenyt');
+      equal(game.phase, PHASE.FLIGHT, 'vaihe, kulma ' + angle);
+      equal(count(game.world, AIR), air + 1, 'raivatut palikat');
+      equal(tank.hp, MAX_HP, 'kestopisteet raivauksen jälkeen');
+      while (game.phase === PHASE.FLIGHT) updateGame(game);
+      equal(game.explosion.x, expected.x, 'osuma x');
+      equal(game.explosion.y, expected.y, 'osuma y');
+    }
+  });
+
+  test('Vuoro vaihtuu ja tuuli arvotaan rajoissa, samalla siemenellä samoin', () => {
+    const play = () => {
+      const game = createGame(11), log = [];
+      for (let i = 0; i < 8; i++) {
+        ok(Number.isInteger(game.wind) && Math.abs(game.wind) <= MAX_WIND, 'tuuli ' + game.wind);
+        log.push(game.current + ':' + game.wind);
+        playShot(game, game.current ? 60 : 120, 90, 0);   // away from the opponent
+      }
+      return log;
+    };
+    const log = play();
+    equal(log.map(entry => entry[0]).join(''), '01010101', 'vuorot');
+    ok(new Set(log).size > 3, 'tuuli ei vaihdu');
+    equal(play().join(), log.join(), 'toistettavuus');
+  });
+
+  test('Oma laukaus vahingoittaa ampujaa, ja tykin tuhoutuminen päättää kierroksen', () => {
+    const game = createGame(2);
+    playShot(game, 90, 50);
+    equal(game.tanks[0].hp, 65, 'kestopisteet');
+    game.current = 0;
+    game.tanks[0].hp = 10;
+    playShot(game, 90, 50);
+    equal(game.phase, PHASE.ROUND_OVER, 'vaihe');
+    equal(game.winner, 1, 'voittaja');
+    equal(fire(game), false, 'laukaus kierroksen jälkeen');
+  });
+
+  test('Kaikkien tuhoutuessa yhtä aikaa kierros on tasapeli', () => {
+    const game = createGame(2), [a, b] = game.tanks;
+    a.hp = b.hp = 1;
+    b.x = a.x + TANK_W;     // side by side
+    b.y = a.y;
+    playShot(game, 90, 50);
+    equal(game.phase, PHASE.ROUND_OVER, 'vaihe');
+    equal(game.winner, null, 'voittaja');
+  });
+
+  test('Uusi kierros: uusi maasto, täydet pisteet, toinen aloittaa, tähtäys säilyy', () => {
+    const game = createGame(2), oldWorld = game.world.join();
+    startRound(game);
+    equal(game.round, 1, 'kierros vaihtui kesken pelin');
+    cycleAssist(game);
+    const assist = game.tanks[0].assist;
+    game.tanks[0].hp = 1;
+    playShot(game, 90, 50);
+    startRound(game);
+    equal(game.phase, PHASE.AIM, 'vaihe');
+    equal(game.round, 2, 'kierros');
+    equal(game.current, 1, 'aloittaja');
+    ok(game.world.join() !== oldWorld, 'maasto ei vaihtunut');
+    ok(game.tanks.every(t => t.hp === MAX_HP), 'kestopisteet');
+    equal([game.tanks[0].angle, game.tanks[0].power, game.tanks[0].assist].join(), [90, 50, assist].join(), 'tähtäys');
+  });
+
+  test('Tähtäysapu kulkee ammuksen rataa eikä muuta peliä', () => {
+    const game = createGame(5), tank = game.tanks[0];
+    const before = game.world.join() + JSON.stringify(game.tanks);
+    tank.assist = 'short';
+    const short = aimPath(game);
+    tank.assist = 'long';
+    const long = aimPath(game);
+    tank.assist = 'off';
+    equal(aimPath(game).length, 0, 'pois päältä');
+    ok(short.length > 0 && long.length > short.length, 'pituudet');
+    tank.assist = DEFAULT_ASSIST;
+    equal(game.world.join() + JSON.stringify(game.tanks), before, 'tila');
+    fire(game);
+    for (let i = 0; i < ASSIST_DOT_STEPS * 3; i++) updateGame(game);
+    equal(game.projectile.x, long[2].x, 'x');
+    equal(game.projectile.y, long[2].y, 'y');
+  });
+
   return results;
 }
 
@@ -820,7 +1252,7 @@ function showTests(results) {
   const passed = results.filter(r => r.ok).length;
   const summary = `Testit: ${passed}/${results.length} läpi`;
   document.title = summary;
-  byId('stage').hidden = byId('controls').hidden = true;
+  byId('hud').hidden = byId('stage').hidden = byId('controls').hidden = true;
   const box = byId('tests');
   box.hidden = false;
   const heading = document.createElement('h1');

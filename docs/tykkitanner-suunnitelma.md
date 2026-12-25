@@ -247,10 +247,10 @@ Periaatteet:
 **Valmis, kun** tykillä voi ampua ja maasto hajoaa sekä tietokoneella että tabletilla.
 
 ### Vaihe 2: Pelattava kaksinpeli
-- [ ] Tilakone, vuorot ja tuuli
-- [ ] Kestopisteet, vahinko ja putoaminen
-- [ ] Kierroksen voitto ja uusi kierros
-- [ ] Tähtäysapu
+- [x] Tilakone, vuorot ja tuuli
+- [x] Kestopisteet, vahinko ja putoaminen
+- [x] Kierroksen voitto ja uusi kierros
+- [x] Tähtäysapu
 
 **Valmis, kun** kaksi pelaajaa voi pelata kierroksen alusta loppuun. *Tässä kohtaa kannattaa pelata lasten kanssa ja säätää arvoja ennen jatkamista.*
 

@@ -14,7 +14,7 @@ Vuoropohjainen tykkipeli selaimeen. Määrittely ja vaiheiden tarkistuslista: `d
 ## `index.html`:n rakenne
 
 1. Vakiot ja data
-2. Pelilogiikka: `createGame`, `fire`, `updateGame`, `simulateShot`, `explodeTerrain`
+2. Pelilogiikka: `createGame`, `startRound`, `fire`, `updateGame`, `simulateShot`, `explodeTerrain`, `fallStep`, `endTurn`. Vaiheet: `AIM → FLIGHT → EXPLOSION → FALLING → AIM` tai `ROUND_OVER`
 3. Tekoäly (tyhjä, vaihe 3)
 4. Piirto: maasto omalla canvasillaan, päivitys kun `worldVersion` muuttuu
 5. Käyttöliittymä
@@ -27,7 +27,10 @@ Vuoropohjainen tykkipeli selaimeen. Määrittely ja vaiheiden tarkistuslista: `d
 - Nuolinäppäin muuttaa arvoa 5, Shift + nuoli ja painikkeet 1.
 - Räjähdyksen etäisyys mitataan osumapisteestä palikan keskipisteeseen, raja mukaan lukien.
 - Laukaus on ohi myös, kun ammus putoaa kentän alareunan alle.
-- Vaiheessa 1 palikat ja tykki jäävät leijumaan ja tuuli on 0. Vaihe 2 jatkaa funktiosta `endTurn`.
+- Tykki pysyy paikallaan, jos toinenkin sen kahdesta alapalikasta on kiinteä.
+- Hautautuneen tykin raivaus poistaa piipun pään palikan vahingotta. Sen jälkeen ammus lentää normaalisti, joten läheinen räjähdys voi vahingoittaa ampujaa.
+- Tähtäysapu huomioi tuulen. Se vaihdetaan Apu-painikkeesta, kunnes vaihe 3 tuo aloitusvalikon.
+- Kulma, voima ja tähtäysapu säilyvät kierroksesta toiseen. Voittoja ei vielä lasketa (vaihe 3).
 
 ## Ajaminen ja testit
 
